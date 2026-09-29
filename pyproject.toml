@@ -3,6 +3,7 @@ name = "granpa"
 version = "0.1.0"
 description = "Book Gran Pared climbing slots from the shell"
 requires-python = ">=3.10"
+license = "MIT"
 
 [tool.ruff]
 line-length = 70

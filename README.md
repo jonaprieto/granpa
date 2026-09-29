@@ -5,6 +5,7 @@
 ![tests](https://img.shields.io/badge/tests-unittest-blue)
 ![style](https://img.shields.io/badge/code%20style-ruff-D7FF64?logo=ruff&logoColor=black)
 ![claude code](https://img.shields.io/badge/Claude%20Code-skill-D97757?logo=claude&logoColor=white)
+[![license](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 Book several [Gran Pared](https://app.granpared.com) climbing
 slots from the shell in one command, or just ask Claude.
@@ -114,3 +115,7 @@ ruff format && ruff check # 70-column style
 - No cancel command yet; cancel on the website.
 - Books for yourself only, not dependents.
 - `--dry-run` does not know about slots you already booked.
+
+## License
+
+[MIT](LICENSE)
