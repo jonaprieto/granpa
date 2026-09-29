@@ -9,6 +9,7 @@ granpa book [--dry-run] SLOT...   SLOT = MM-DD@HH, MM-DD@HH:MM or YYYY-MM-DDTHH:
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -56,6 +57,8 @@ def request(method, url, headers=None, body=None):
             return e.code, _parse(e.read())
     except urllib.error.URLError as e:
         raise GranpaError(f"network error: {e.reason}") from None
+    except (http.client.HTTPException, OSError) as e:  # truncated body, reset, timeout
+        raise GranpaError(f"network error: {type(e).__name__}: {e}") from None
 
 
 def _parse(raw):

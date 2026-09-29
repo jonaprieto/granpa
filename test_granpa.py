@@ -1,5 +1,6 @@
 """Tests for granpa. Run: python3 -m unittest -v"""
 
+import http.client
 import io
 import os
 import stat
@@ -373,6 +374,19 @@ class TestRequest(unittest.TestCase):
             with self.assertRaisesRegex(granpa.GranpaError, "network"):
                 granpa.request("GET", "https://x")
 
+    def test_truncated_body_raises_readable(self):
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"")
+        with mock.patch.object(granpa.urllib.request, "urlopen", return_value=resp):
+            with self.assertRaisesRegex(granpa.GranpaError, "network"):
+                granpa.request("POST", "https://x", {}, {})
+
+    def test_socket_errors_raise_readable(self):
+        for exc in (ConnectionResetError("reset by peer"), TimeoutError("timed out")):
+            with self.subTest(exc=exc), self.urlopen_raising(exc):
+                with self.assertRaisesRegex(granpa.GranpaError, "network"):
+                    granpa.request("GET", "https://x")
+
     def test_rpc_error_status_raises_readable(self):
         http = FakeHTTP((502, {"message": "Bad Gateway"}))
         with mock.patch.object(granpa, "request", http):
@@ -541,7 +555,9 @@ class TestLogin(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (
             mock.patch.object(granpa.webbrowser, "open") as browser,
-            mock.patch.object(granpa, "exchange_code", return_value=session()) as exchange,
+            mock.patch.object(
+                granpa, "exchange_code", return_value=session()
+            ) as exchange,
             mock.patch.object(granpa, "save_session") as save,
             mock.patch("sys.stdout", out),
             mock.patch("sys.stderr", err),
@@ -557,7 +573,10 @@ class TestLogin(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.pending).st_mode), 0o600)
         url = browser.call_args.args[0]
         self.assertIn(url, out)
-        self.assertEqual(parse_qs(urlparse(url).query)["code_challenge"], [granpa.pkce_challenge(verifier)])
+        self.assertEqual(
+            parse_qs(urlparse(url).query)["code_challenge"],
+            [granpa.pkce_challenge(verifier)],
+        )
         self.assertIn("granpa login '", out)
         exchange.assert_not_called()
 
