@@ -6,6 +6,7 @@
 ![style](https://img.shields.io/badge/code%20style-ruff-D7FF64?logo=ruff&logoColor=black)
 ![claude code](https://img.shields.io/badge/Claude%20Code-skill-D97757?logo=claude&logoColor=white)
 [![license](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+[![Homebrew](https://img.shields.io/badge/brew-jonaprieto%2Fgranpa-fbb040?logo=homebrew)](#install)
 
 Book several [Gran Pared](https://app.granpared.com) climbing
 slots from the shell in one command, or just ask Claude.
@@ -26,7 +27,15 @@ $ granpa book 10-01@14 10-03@18:20
 
 ## Install
 
-Single file, standard library only, Python 3.10 or newer.
+With Homebrew:
+
+```sh
+brew tap jonaprieto/granpa https://github.com/jonaprieto/granpa
+brew trust --formula jonaprieto/granpa/granpa   # third-party taps need it
+brew install granpa
+```
+
+Or use the single file, standard library only, Python 3.10 or newer.
 
 ```sh
 git clone https://github.com/jonaprieto/granpa ~/granpa
