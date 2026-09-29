@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """granpa: book several Gran Pared climbing slots from the shell.
 
-granpa login                      Google sign-in (opens the browser)
+granpa login [URL]                Google sign-in: run, sign in, then rerun with the final URL
 granpa slots [DATE...]            open slots, DATE = MM-DD or YYYY-MM-DD (default today)
 granpa book [--dry-run] SLOT...   SLOT = MM-DD@HH, MM-DD@HH:MM or YYYY-MM-DDTHH:MM (Bogota time)
 """
@@ -9,7 +9,6 @@ granpa book [--dry-run] SLOT...   SLOT = MM-DD@HH, MM-DD@HH:MM or YYYY-MM-DDTHH:
 import argparse
 import base64
 import hashlib
-import http.server
 import json
 import os
 import re
@@ -26,8 +25,9 @@ from zoneinfo import ZoneInfo
 SUPABASE_URL = "https://auth.granpared.com"
 # Publishable (anon) key shipped in the web app's JS bundle; not a secret.
 SUPABASE_KEY = "sb_publishable_OeKzIUzZWCTHex_pz094Ww_R46VOt31"
-CALLBACK_PORT = 8765
+SITE_URL = "https://app.granpared.com/users"
 SESSION_PATH = os.path.expanduser("~/.config/granpa/session.json")
+PENDING_PATH = os.path.expanduser("~/.config/granpa/pending")
 UTC = timezone.utc
 BOGOTA = ZoneInfo("America/Bogota")
 
@@ -146,10 +146,14 @@ def needs_refresh(session, now):
 
 
 def save_session(session, path=SESSION_PATH):
+    _write_private(path, json.dumps(session))
+
+
+def _write_private(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump(session, f)
+        f.write(text)
     os.chmod(path, 0o600)
 
 
@@ -177,53 +181,26 @@ def access_token(path=SESSION_PATH, now=None):
     return new
 
 
-def callback_server(port):
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path.startswith("/callback"):
-                self.server.got = self.path
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(b"<p>granpa: done. You can close this tab.</p>")
-
-        def log_message(self, *args):
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", port), Handler)
-    server.got = None
-    return server
-
-
-def wait_for_callback(server, timeout=None):
-    """Serve until the OAuth redirect arrives; None on timeout."""
-    deadline = None if timeout is None else time.monotonic() + timeout
-    while server.got is None:
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            server.timeout = remaining
-        server.handle_request()
-    server.server_close()
-    return server.got
-
-
-def login():
-    verifier = pkce_verifier()
-    redirect = f"http://localhost:{CALLBACK_PORT}/callback"
-    url = authorize_url(redirect, pkce_challenge(verifier))
+def login(url=None):
+    """Step 1 (no url): save a verifier, open Google sign-in. Step 2: finish with the URL
+    the browser ended on. Two steps because Supabase only redirects back to the website."""
+    if url is None:
+        verifier = pkce_verifier()
+        _write_private(PENDING_PATH, verifier)
+        auth = authorize_url(SITE_URL, pkce_challenge(verifier))
+        webbrowser.open(auth)
+        print("Sign in with Google in the browser (or open this URL):\n" + auth)
+        print("Then copy the URL you land on and run:\n  granpa login '<that URL>'")
+        return
+    code = extract_code(url)
     try:
-        server = callback_server(CALLBACK_PORT)
-    except OSError:  # port busy: paste fallback still works
-        server = None
-    print("Opening browser to sign in with Google. If it does not open, visit:\n" + url)
-    webbrowser.open(url)
-    got = wait_for_callback(server, timeout=180) if server else None
-    if got is None:
-        got = input("Paste the URL your browser ended on: ")
-    session = exchange_code(extract_code(got), verifier)
+        with open(PENDING_PATH) as f:
+            verifier = f.read().strip()
+    except FileNotFoundError:
+        raise GranpaError("no login in progress; run `granpa login` first") from None
+    session = exchange_code(code, verifier)
     save_session(session, SESSION_PATH)
+    os.remove(PENDING_PATH)
     print("Logged in as " + ((session.get("user") or {}).get("email") or "unknown"))
 
 
@@ -361,7 +338,8 @@ def main(argv=None):
         prog="granpa", description="Book Gran Pared climbing slots."
     )
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("login", help="sign in with Google")
+    lg = sub.add_parser("login", help="sign in with Google (run, then run again with the final URL)")
+    lg.add_argument("url", nargs="?", help="URL the browser ended on after signing in")
     s = sub.add_parser("slots", help="list open slots")
     s.add_argument("days", nargs="*", metavar="DATE")
     b = sub.add_parser("book", help="book one or more slots")
@@ -374,7 +352,7 @@ def main(argv=None):
 
     try:
         if args.cmd == "login":
-            login()
+            login(args.url)
             return 0
         t = today()
         try:

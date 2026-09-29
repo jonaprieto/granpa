@@ -4,10 +4,8 @@ import io
 import os
 import stat
 import tempfile
-import threading
 import unittest
 import urllib.error
-import urllib.request
 from datetime import date
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
@@ -348,35 +346,6 @@ class TestBook(unittest.TestCase):
         self.assertFalse(results[0]["ok"])
 
 
-class TestCallbackServer(unittest.TestCase):
-    def hit(self, path):
-        server = granpa.callback_server(0)
-        port = server.server_address[1]
-        result = {}
-        t = threading.Thread(
-            target=lambda: result.update(url=granpa.wait_for_callback(server))
-        )
-        t.start()
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as r:
-            page = r.read().decode()
-        t.join(5)
-        return result["url"], page
-
-    def test_receives_code_and_answers_browser(self):
-        url, page = self.hit("/callback?code=abc123")
-        self.assertEqual(granpa.extract_code(url), "abc123")
-        self.assertIn("close this tab", page.lower())
-
-    def test_timeout_returns_none(self):
-        server = granpa.callback_server(0)
-        self.assertIsNone(granpa.wait_for_callback(server, timeout=0.2))
-
-    def test_error_redirect_is_passed_through(self):
-        url, _ = self.hit("/callback?error=access_denied&error_description=nope")
-        with self.assertRaisesRegex(granpa.GranpaError, "nope"):
-            granpa.extract_code(url)
-
-
 class TestRequest(unittest.TestCase):
     def urlopen_raising(self, exc):
         return mock.patch.object(granpa.urllib.request, "urlopen", side_effect=exc)
@@ -558,48 +527,78 @@ class TestMain(unittest.TestCase):
 
 
 class TestLogin(unittest.TestCase):
-    def run_login(self, callback_url, pasted=None):
+    """Two-step login: Supabase only redirects to the site, so the user pastes that URL back."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.pending = os.path.join(self.dir.name, "sub", "pending")
+        patcher = mock.patch.object(granpa, "PENDING_PATH", self.pending)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.dir.cleanup)
+
+    def run_login(self, *args):
+        out, err = io.StringIO(), io.StringIO()
         with (
-            mock.patch.object(granpa, "callback_server") as server,
-            mock.patch.object(granpa, "wait_for_callback", return_value=callback_url),
             mock.patch.object(granpa.webbrowser, "open") as browser,
-            mock.patch("builtins.input", return_value=pasted) as ask,
-            mock.patch.object(
-                granpa, "exchange_code", return_value=session()
-            ) as exchange,
+            mock.patch.object(granpa, "exchange_code", return_value=session()) as exchange,
             mock.patch.object(granpa, "save_session") as save,
-            mock.patch("sys.stdout", io.StringIO()),
-            mock.patch("sys.stderr", io.StringIO()),
+            mock.patch("sys.stdout", out),
+            mock.patch("sys.stderr", err),
         ):
-            code = granpa.main(["login"])
-        return code, server, browser, ask, exchange, save
+            code = granpa.main(["login", *args])
+        return code, browser, exchange, save, out.getvalue(), err.getvalue()
 
-    def test_callback_flow(self):
-        code, server, browser, ask, exchange, save = self.run_login("/callback?code=C")
+    def test_start_saves_verifier_and_opens_browser(self):
+        code, browser, exchange, _, out, _ = self.run_login()
         self.assertEqual(code, 0)
-        server.assert_called_once_with(granpa.CALLBACK_PORT)
-        auth_code, verifier = exchange.call_args.args
-        self.assertEqual(auth_code, "C")
-        q = parse_qs(urlparse(browser.call_args.args[0]).query)
-        self.assertEqual(q["code_challenge"], [granpa.pkce_challenge(verifier)])
-        self.assertEqual(
-            q["redirect_to"], [f"http://localhost:{granpa.CALLBACK_PORT}/callback"]
+        with open(self.pending) as f:
+            verifier = f.read().strip()
+        self.assertEqual(stat.S_IMODE(os.stat(self.pending).st_mode), 0o600)
+        url = browser.call_args.args[0]
+        self.assertIn(url, out)
+        self.assertEqual(parse_qs(urlparse(url).query)["code_challenge"], [granpa.pkce_challenge(verifier)])
+        self.assertIn("granpa login '", out)
+        exchange.assert_not_called()
+
+    def test_start_twice_uses_a_fresh_verifier(self):
+        self.run_login()
+        with open(self.pending) as f:
+            first = f.read()
+        self.run_login()
+        with open(self.pending) as f:
+            self.assertNotEqual(f.read(), first)
+
+    def test_finish_exchanges_with_saved_verifier(self):
+        self.run_login()
+        with open(self.pending) as f:
+            verifier = f.read().strip()
+        code, browser, exchange, save, out, _ = self.run_login(
+            "https://app.granpared.com/users?code=C"
         )
-        ask.assert_not_called()
+        self.assertEqual(code, 0)
+        exchange.assert_called_once_with("C", verifier)
         save.assert_called_once_with(session(), granpa.SESSION_PATH)
+        browser.assert_not_called()
+        self.assertFalse(os.path.exists(self.pending))
+        self.assertIn("me@example.com", out)
 
-    def test_paste_fallback_when_callback_times_out(self):
-        code, _, _, ask, exchange, save = self.run_login(
-            None, pasted="https://app.granpared.com/users?code=P"
+    def test_finish_without_start_asks_to_start(self):
+        code, _, exchange, save, _, err = self.run_login(
+            "https://app.granpared.com/users?code=C"
         )
-        self.assertEqual(code, 0)
-        ask.assert_called_once()
-        self.assertEqual(exchange.call_args.args[0], "P")
-        save.assert_called_once()
-
-    def test_oauth_error_exits_1_without_saving(self):
-        code, _, _, _, exchange, save = self.run_login("/callback?error=access_denied")
         self.assertEqual(code, 1)
+        self.assertIn("granpa login", err)
+        exchange.assert_not_called()
+        save.assert_not_called()
+
+    def test_finish_with_oauth_error_exits_1_without_saving(self):
+        self.run_login()
+        code, _, exchange, save, _, err = self.run_login(
+            "https://app.granpared.com/users?error=access_denied&error_description=nope"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("nope", err)
         exchange.assert_not_called()
         save.assert_not_called()
 
