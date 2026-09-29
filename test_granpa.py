@@ -278,39 +278,59 @@ class TestBook(unittest.TestCase):
     def slots(self, *specs):
         return [granpa.parse_slot(s, TODAY) for s in specs]
 
+    PROFILE = (200, [{"id": "profile-9"}])
+    BOOK_URL = granpa.SUPABASE_URL + "/rest/v1/rpc/create_reservations_batch"
+
+    def test_looks_up_profile_id_once(self):
+        http = FakeHTTP(self.PROFILE, (200, [{"id": "r1"}]), (200, [{"id": "r2"}]))
+        with mock.patch.object(granpa, "request", http):
+            granpa.book(session(), self.slots("10-01@18", "10-02@18"))
+        lookup = http.calls[0]
+        self.assertEqual(lookup["method"], "GET")
+        self.assertEqual(
+            lookup["url"],
+            granpa.SUPABASE_URL + "/rest/v1/profiles?select=id&auth_user_id=eq.user-1",
+        )
+        self.assertEqual(lookup["headers"]["Authorization"], "Bearer acc")
+        self.assertEqual([c["url"] for c in http.calls[1:]], [self.BOOK_URL] * 2)
+
+    def test_missing_profile_fails_every_slot_without_booking(self):
+        http = FakeHTTP((200, []))
+        with mock.patch.object(granpa, "request", http):
+            results = granpa.book(session(), self.slots("10-01@18", "10-02@18"))
+        self.assertEqual(len(http.calls), 1)
+        self.assertEqual([r["ok"] for r in results], [False, False])
+        self.assertIn("profile", results[0]["error"])
+
     def test_one_rpc_per_slot_with_params(self):
-        http = FakeHTTP((200, [{"id": "r1"}]), (200, [{"id": "r2"}]))
+        http = FakeHTTP(self.PROFILE, (200, [{"id": "r1"}]), (200, [{"id": "r2"}]))
         with mock.patch.object(granpa, "request", http):
             results = granpa.book(session(), self.slots("10-01@18", "10-03@19:20"))
-        self.assertEqual(
-            [c["url"] for c in http.calls],
-            [granpa.SUPABASE_URL + "/rest/v1/rpc/create_reservations_batch"] * 2,
-        )
-        self.assertEqual(http.calls[0]["headers"]["Authorization"], "Bearer acc")
-        self.assertEqual(
-            http.calls[0]["body"]["p_start_at"], "2026-10-01T23:00:00+00:00"
-        )
-        self.assertEqual(http.calls[0]["body"]["p_participant_profile_id"], "user-1")
-        self.assertEqual(http.calls[0]["body"]["p_dependent_ids"], [])
-        self.assertEqual(
-            http.calls[1]["body"]["p_start_at"], "2026-10-04T00:20:00+00:00"
-        )
+        first, second = http.calls[1], http.calls[2]
+        self.assertEqual(first["url"], self.BOOK_URL)
+        self.assertEqual(first["headers"]["Authorization"], "Bearer acc")
+        self.assertEqual(first["body"]["p_start_at"], "2026-10-01T23:00:00+00:00")
+        self.assertEqual(first["body"]["p_participant_profile_id"], "profile-9")
+        self.assertEqual(first["body"]["p_dependent_ids"], [])
+        self.assertEqual(second["body"]["p_start_at"], "2026-10-04T00:20:00+00:00")
         self.assertTrue(all(r["ok"] for r in results))
 
     def test_duplicate_slots_booked_once(self):
-        http = FakeHTTP((200, [{"id": "r1"}]))
+        http = FakeHTTP(self.PROFILE, (200, [{"id": "r1"}]))
         with mock.patch.object(granpa, "request", http):
             results = granpa.book(
                 session(), self.slots("10-01@18", "2026-10-01T18:00", "10-01@18:00")
             )
-        self.assertEqual(len(http.calls), 1)
+        self.assertEqual(len(http.calls), 2)
         self.assertEqual(len(results), 1)
 
     def test_failure_does_not_stop_remaining_slots(self):
-        http = FakeHTTP((400, {"message": "Slot is full"}), (200, [{"id": "r2"}]))
+        http = FakeHTTP(
+            self.PROFILE, (400, {"message": "Slot is full"}), (200, [{"id": "r2"}])
+        )
         with mock.patch.object(granpa, "request", http):
             results = granpa.book(session(), self.slots("10-01@18", "10-02@18"))
-        self.assertEqual(len(http.calls), 2)
+        self.assertEqual(len(http.calls), 3)
         self.assertEqual([r["ok"] for r in results], [False, True])
         self.assertIn("Slot is full", results[0]["error"])
 
@@ -318,7 +338,7 @@ class TestBook(unittest.TestCase):
         def boom(m, u, b):
             raise granpa.GranpaError("network error: connection reset")
 
-        http = FakeHTTP(boom, (200, [{"id": "r2"}]))
+        http = FakeHTTP(self.PROFILE, boom, (200, [{"id": "r2"}]))
         with mock.patch.object(granpa, "request", http):
             results = granpa.book(session(), self.slots("10-01@18", "10-02@18"))
         self.assertEqual([r["ok"] for r in results], [False, True])

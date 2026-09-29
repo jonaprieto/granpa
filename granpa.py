@@ -296,31 +296,35 @@ def _check_open(session, slot, days):
     return {"slot": slot, "ok": True, "left": row["available_count"]}
 
 
-def _reserve(session, slot):
-    body = {
-        "p_start_at": slot.astimezone(UTC).isoformat(),
-        "p_participant_profile_id": session["user"][
-            "id"
-        ],  # ponytail: assumes profile id == auth user id
-        "p_dependent_ids": [],
-    }
-    _call(
-        "booking",
-        SUPABASE_URL + "/rest/v1/rpc/create_reservations_batch",
-        body,
-        session["access_token"],
-    )
+def profile_id(session):
+    """Booking profile (profiles.id), which differs from the auth user id."""
+    q = urllib.parse.urlencode({"select": "id", "auth_user_id": "eq." + session["user"]["id"]})
+    status, data = request("GET", f"{SUPABASE_URL}/rest/v1/profiles?{q}", headers=_headers(session["access_token"]))
+    if not 200 <= status < 300:
+        raise GranpaError(f"profile lookup failed ({status}): {_message(data)}")
+    if not data:
+        raise GranpaError("no Gran Pared profile for this login")
+    return data[0]["id"]
+
+
+def _reserve(session, slot, profile):
+    body = {"p_start_at": slot.astimezone(UTC).isoformat(), "p_participant_profile_id": profile, "p_dependent_ids": []}
+    _call("booking", SUPABASE_URL + "/rest/v1/rpc/create_reservations_batch", body, session["access_token"])
     return {"slot": slot, "ok": True}
 
 
 def book(session, slots, dry_run=False):
-    days = {}
-    results = []
-    for slot in dict.fromkeys(slots):  # dedupe, keep order
+    slots = list(dict.fromkeys(slots))  # dedupe, keep order
+    days, profile = {}, None
+    if not dry_run:
         try:
-            results.append(
-                _check_open(session, slot, days) if dry_run else _reserve(session, slot)
-            )
+            profile = profile_id(session)
+        except GranpaError as e:
+            return [{"slot": slot, "ok": False, "error": str(e)} for slot in slots]
+    results = []
+    for slot in slots:
+        try:
+            results.append(_check_open(session, slot, days) if dry_run else _reserve(session, slot, profile))
         except GranpaError as e:
             results.append({"slot": slot, "ok": False, "error": str(e)})
     return results
