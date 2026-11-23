@@ -34,6 +34,7 @@ jobs:
       - name: Audit the formula as committed
         run: |
           brew tap-new --no-git ci/local
+          brew trust --tap ci/local
           tap=$(brew --repository ci/local)
           cp Formula/granpa.rb "$tap/Formula/granpa.rb"
           brew audit --strict ci/local/granpa
