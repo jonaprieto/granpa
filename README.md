@@ -65,6 +65,8 @@ so you only do this once.
 granpa slots [DATE...]            # default: today
 granpa book SLOT...
 granpa book --dry-run SLOT...     # check, book nothing
+granpa bookings                   # your upcoming bookings
+granpa cancel SLOT...
 ```
 
 | Input | Format                          | Example            |
@@ -76,7 +78,9 @@ granpa book --dry-run SLOT...     # check, book nothing
 Times are Bogota time. Slots last 20 minutes and start at :00,
 :20 or :40. A month and day earlier than today means next year.
 Every slot is validated before anything is booked, duplicates are
-booked once, and one failed slot does not stop the rest.
+booked once, and one failed slot does not stop the rest. `cancel`
+takes the same SLOT forms, as `bookings` prints them, and cancels
+your booking at each one.
 
 Exit codes: `0` all ok, `1` a slot failed or an auth or network
 error, `2` bad input.
@@ -107,6 +111,8 @@ Supabase backend at `auth.granpared.com` directly:
 - Availability: `rpc/get_availability`.
 - Booking: your id from `profiles`, then
   `rpc/create_reservations_batch` once per slot.
+- Bookings: your upcoming rows in `reservations`; cancelling calls
+  `rpc/cancel_reservation` once per booking.
 
 The embedded `sb_publishable_...` key is the public key the web
 app ships to every browser. Your own session is the only secret,
@@ -121,7 +127,6 @@ ruff format && ruff check # 70-column style
 
 ## Limitations
 
-- No cancel command yet; cancel on the website.
 - Books for yourself only, not dependents.
 - `--dry-run` does not know about slots you already booked.
 

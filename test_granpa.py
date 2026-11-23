@@ -17,6 +17,7 @@ NOW = 1_790_000_000
 BASE = granpa.SUPABASE_URL
 AVAIL_URL = BASE + "/rest/v1/rpc/get_availability"
 BOOK_URL = BASE + "/rest/v1/rpc/create_reservations_batch"
+CANCEL_URL = BASE + "/rest/v1/rpc/cancel_reservation"
 PROFILE = (200, [{"id": "profile-9"}])
 
 
@@ -31,6 +32,13 @@ def row(spec, left=5):
         "slot_start_local": f"{start:%Y-%m-%dT%H:%M:%S}",
         "available_count": left,
         "is_available": left > 0,
+    }
+
+
+def booked(spec, rid):
+    return {
+        "id": rid,
+        "start_at": slot(spec).astimezone(granpa.UTC).isoformat(),
     }
 
 
@@ -546,6 +554,145 @@ class TestBook(unittest.TestCase):
                 (False, None, "no such slot"),
             ],
         )
+
+
+class TestBookings(unittest.TestCase):
+    def test_lists_own_upcoming_bookings_oldest_first(self):
+        http, patch = fake(
+            (
+                200,
+                [booked("10-01@18", "r1"), booked("10-03@10", "r2")],
+            )
+        )
+        now = slot("10-01@07")
+        with patch:
+            got = granpa.bookings(session(), now)
+        self.assertEqual(
+            got, [(slot("10-01@18"), "r1"), (slot("10-03@10"), "r2")]
+        )
+        call = http.calls[0]
+        self.assertEqual(call["method"], "GET")
+        url = urlparse(call["url"])
+        self.assertEqual(url.path, "/rest/v1/reservations")
+        self.assertEqual(
+            parse_qs(url.query),
+            {
+                "select": ["id,start_at"],
+                "booked_by_user_id": ["eq.user-1"],
+                "status": ["eq.booked"],
+                "start_at": ["gte.2026-10-01T12:00:00+00:00"],
+                "order": ["start_at.asc"],
+            },
+        )
+
+
+class TestCancel(unittest.TestCase):
+    def cancel(self, specs, *replies):
+        http, patch = fake(*replies)
+        with patch:
+            got = granpa.cancel(session(), [slot(s) for s in specs])
+        return got, http
+
+    def test_cancels_the_booking_at_each_slot(self):
+        listed = (
+            200,
+            [booked("10-01@18", "r1"), booked("10-03@10", "r2")],
+        )
+        results, http = self.cancel(
+            ["10-03@10", "10-01@18"], listed, (200, None), (200, None)
+        )
+        self.assertEqual(http.urls[1:], [CANCEL_URL] * 2)
+        self.assertEqual(
+            [c["body"] for c in http.calls[1:]],
+            [{"p_reservation_id": "r2"}, {"p_reservation_id": "r1"}],
+        )
+        self.assertTrue(all(r["ok"] for r in results))
+
+    def test_slot_without_booking_fails_and_cancels_nothing(self):
+        results, http = self.cancel(
+            ["10-02@18", "10-02@18:00"],
+            (200, [booked("10-01@18", "r1")]),
+        )
+        self.assertEqual(len(http.calls), 1)
+        self.assertEqual(
+            [(r["ok"], r["error"]) for r in results],
+            [(False, "no booking")],
+        )
+
+    def test_failed_cancel_does_not_stop_the_rest(self):
+        listed = (
+            200,
+            [booked("10-01@18", "r1"), booked("10-03@10", "r2")],
+        )
+        results, _ = self.cancel(
+            ["10-01@18", "10-03@10"],
+            listed,
+            (400, {"message": "Too late to cancel."}),
+            (200, None),
+        )
+        self.assertEqual([r["ok"] for r in results], [False, True])
+        self.assertIn("Too late to cancel.", results[0]["error"])
+
+    def test_failed_listing_fails_every_slot(self):
+        results, http = self.cancel(
+            ["10-01@18", "10-03@10"], (500, {"message": "down"})
+        )
+        self.assertEqual(len(http.calls), 1)
+        self.assertEqual([r["ok"] for r in results], [False, False])
+        self.assertIn("down", results[0]["error"])
+
+
+class TestBookingsAndCancelCommands(unittest.TestCase):
+    def test_bookings_prints_bogota_times(self):
+        listed = mock.Mock(
+            return_value=[
+                (slot("10-01@18"), "r1"),
+                (slot("10-03@10"), "r2"),
+            ]
+        )
+        code, out, _ = run_cli(
+            ["bookings"],
+            current_session=mock.Mock(return_value=session()),
+            bookings=listed,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "2026-10-01 18:00\n2026-10-03 10:00\n")
+
+    def test_cancel_reports_each_slot_and_exits_1_on_a_failure(self):
+        results = [
+            {"slot": slot("10-01@18"), "ok": True},
+            {
+                "slot": slot("10-02@18"),
+                "ok": False,
+                "error": "no booking",
+            },
+        ]
+        cancel = mock.Mock(return_value=results)
+        code, out, _ = run_cli(
+            ["cancel", "10-01@18", "2026-10-02T18:00"],
+            current_session=mock.Mock(return_value=session()),
+            cancel=cancel,
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            cancel.call_args.args[1],
+            [slot("10-01@18"), slot("10-02@18")],
+        )
+        self.assertEqual(
+            out,
+            "2026-10-01 18:00  cancelled\n"
+            "2026-10-02 18:00  FAILED: no booking\n",
+        )
+
+    def test_cancel_bad_input_exits_2_before_cancelling(self):
+        cancel = mock.Mock()
+        code, _, _ = run_cli(
+            ["cancel", "nonsense"],
+            current_session=mock.Mock(return_value=session()),
+            cancel=cancel,
+        )
+        self.assertEqual(code, 2)
+        cancel.assert_not_called()
 
 
 class TestSlotsCommand(unittest.TestCase):

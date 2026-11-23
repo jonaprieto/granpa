@@ -328,13 +328,63 @@ def book(session, slots, dry_run=False):
     return results
 
 
-def format_result(r, dry_run=False):
-    when = f"{r['slot'].astimezone(BOGOTA):%Y-%m-%d %H:%M}"
+def bookings(session, now=None):
+    now = datetime.now(UTC) if now is None else now
+    q = urllib.parse.urlencode(
+        {
+            "select": "id,start_at",
+            "booked_by_user_id": "eq." + session["user"]["id"],
+            "status": "eq.booked",
+            "start_at": "gte." + now.astimezone(UTC).isoformat(),
+            "order": "start_at.asc",
+        }
+    )
+    path = f"/rest/v1/reservations?{q}"
+    rows = _api(
+        "bookings", "GET", path, None, session["access_token"]
+    )
+    return [
+        (datetime.fromisoformat(r["start_at"]), r["id"])
+        for r in rows or []
+    ]
+
+
+def _cancel(session, slot, reservation):
+    body = {"p_reservation_id": reservation}
+    path = "/rest/v1/rpc/cancel_reservation"
+    _api("cancel", "POST", path, body, session["access_token"])
+    return {"slot": slot, "ok": True}
+
+
+def cancel(session, slots):
+    slots = list(dict.fromkeys(slots))
+    try:
+        booked = dict(bookings(session))
+    except GranpaError as e:
+        return [_failed(slot, e) for slot in slots]
+    results = []
+    for slot in slots:
+        if slot not in booked:
+            results.append(_failed(slot, "no booking"))
+            continue
+        try:
+            results.append(_cancel(session, slot, booked[slot]))
+        except GranpaError as e:
+            results.append(_failed(slot, e))
+    return results
+
+
+def format_when(slot):
+    return f"{slot.astimezone(BOGOTA):%Y-%m-%d %H:%M}"
+
+
+def format_result(r, dry_run=False, done="booked"):
+    when = format_when(r["slot"])
     if not r["ok"]:
         return f"{when}  FAILED: {r['error']}"
     if dry_run:
         return f"{when}  open ({r['left']} left)"
-    return f"{when}  booked"
+    return f"{when}  {done}"
 
 
 def _parser():
@@ -351,6 +401,9 @@ def _parser():
         "--dry-run", action="store_true", help="only check"
     )
     b.add_argument("slots", nargs="+", metavar="SLOT")
+    sub.add_parser("bookings", help="list your upcoming bookings")
+    c = sub.add_parser("cancel", help="cancel one or more bookings")
+    c.add_argument("slots", nargs="+", metavar="SLOT")
     return p
 
 
@@ -363,7 +416,7 @@ def _run(args):
         if args.cmd == "slots":
             days = [parse_day(d, t) for d in args.days]
             wanted = days or [t.isoformat()]
-        else:
+        elif args.cmd in ("book", "cancel"):
             wanted = [parse_slot(x, t) for x in args.slots]
     except GranpaError as e:
         print(f"granpa: {e}", file=sys.stderr)
@@ -375,6 +428,15 @@ def _run(args):
             print(day)
             print(format_slots(rows))
         return 0
+    if args.cmd == "bookings":
+        for start, _ in bookings(session):
+            print(format_when(start))
+        return 0
+    if args.cmd == "cancel":
+        results = cancel(session, wanted)
+        for r in results:
+            print(format_result(r, done="cancelled"))
+        return 0 if all(r["ok"] for r in results) else 1
     results = book(session, wanted, dry_run=args.dry_run)
     for r in results:
         print(format_result(r, args.dry_run))
